@@ -877,6 +877,14 @@ async function doAction(){
         return;
       }
     }
+    // Returned to the SAME site within the resume window after an auto sign-out?
+    // Treat this clock-in as a resume — delete the auto-out so the shift is continuous (break not deducted).
+    const back=lastGeoAutoOut(o.key);
+    if(back && site && back.site===site.name){
+      resumeShift(site,back);
+      renderClock(); syncGeoWatch();
+      return;
+    }
   }
   record(o.name,o.key,false);
   renderClock();
