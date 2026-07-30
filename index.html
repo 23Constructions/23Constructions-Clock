@@ -77,9 +77,10 @@
   .btn.ghost{background:var(--card2);color:var(--txt);border:1px solid var(--line)}
   .btn.danger{background:transparent;color:var(--danger);border:1px solid var(--danger)}
   .btn.sm{padding:6px 11px;font-size:.82rem}
-  .roster-item{display:flex;align-items:center;gap:10px;padding:10px;border:1px solid var(--line);
+  .roster-item{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px;border:1px solid var(--line);
     border-radius:10px;margin-bottom:8px;background:var(--card2)}
-  .roster-item .info{flex:1;min-width:0}
+  .roster-item.banned{border-color:var(--danger);background:#fdecec}
+  .roster-item .info{flex:1;min-width:120px}
   .roster-item .name{font-weight:600}
   .roster-item .id{font-family:monospace;font-size:.78rem;color:var(--muted);word-break:break-all}
   .empty{text-align:center;color:var(--muted);padding:30px 10px}
@@ -388,6 +389,7 @@ const I18N={
     nameRequired:'Name required', nameRequiredSub:'Type your name to continue.',
     welcome:'Welcome, {name}', welcomeSub:'This phone is now registered to you.',
     noEmp:'No employee registered', noEmpSub:'Register this phone first.',
+    blocked:'⛔ Blocked', blockedSub:'You are blocked from clocking in. Please contact your admin.',
     alreadyIn:'Already clocked in', alreadyInSub:'{name} is already IN. Switch to CLOCK OUT.',
     notIn:'Not clocked in', notInSub:'{name} has no open shift. Switch to CLOCK IN.',
     checkingLoc:'Checking your location…', checkingLocSub:'Allow location if prompted',
@@ -424,6 +426,7 @@ const I18N={
     nameRequired:'需要姓名', nameRequiredSub:'请输入姓名以继续。',
     welcome:'欢迎，{name}', welcomeSub:'此手机现已登记给你。',
     noEmp:'未登记员工', noEmpSub:'请先登记此手机。',
+    blocked:'⛔ 已停用', blockedSub:'你已被停止打卡。请联系管理员。',
     alreadyIn:'已经上班打卡', alreadyInSub:'{name} 已上班。请切换到下班打卡。',
     notIn:'尚未上班打卡', notInSub:'{name} 没有进行中的班次。请切换到上班打卡。',
     checkingLoc:'正在检查你的位置…', checkingLocSub:'如有提示请允许定位',
@@ -826,6 +829,11 @@ function renderClock(){
     ab.disabled=true;ab.className='scan-btn';ab.textContent=t('confirm');
     return;
   }
+  if(o.banned){
+    bs.innerHTML=`<span class="bs-name">${esc(o.name)}</span> <span class="bs-state out">${t('blocked')}</span><br><span class="muted">${t('blockedSub')}</span>`;
+    ab.disabled=true;ab.className='scan-btn';ab.textContent=t('confirm');
+    return;
+  }
   ab.disabled=false;
   const ie=openIn(o.key);
   if(ie){
@@ -848,6 +856,7 @@ function renderClock(){
 async function doAction(){
   const o=getOwner();
   if(!o){showStatus('err',t('noEmp'),t('noEmpSub'));return;}
+  if(mode==='IN'&&o.banned){showStatus('err',t('blocked'),t('blockedSub'));navigator.vibrate&&navigator.vibrate([200,80,200]);return;}
   if(mode==='IN'&&openIn(o.key)){showStatus('warn',t('alreadyIn'),t('alreadyInSub',{name:o.name}));return;}
   if(mode==='OUT'&&!openIn(o.key)){showStatus('warn',t('notIn'),t('notInSub',{name:o.name}));return;}
   // geofence: block clock-in if outside the selected site's radius
@@ -907,6 +916,15 @@ function startGeoWatch(){
 function stopGeoWatch(){ if(geoWatchId!=null&&navigator.geolocation){navigator.geolocation.clearWatch(geoWatchId);} geoWatchId=null; }
 // keep watching while clocked in at a geofenced site OR within the return window after an auto-out
 function syncGeoWatch(){ if(geoState()) startGeoWatch(); else stopGeoWatch(); }
+// Phones suspend background tabs, so the live watch stops when the screen locks / app is backgrounded.
+// When the app comes back to the foreground, grab one fresh fix and reconcile: sign out if they left,
+// or resume the shift if they're back on-site within the window.
+function geoRecheck(){
+  if(!geoState()||!navigator.geolocation)return;
+  navigator.geolocation.getCurrentPosition(geoTick,function(){},{enableHighAccuracy:true,timeout:15000,maximumAge:0});
+}
+document.addEventListener('visibilitychange',function(){ if(document.visibilityState==='visible'){ syncGeoWatch(); geoRecheck(); } });
+window.addEventListener('focus',geoRecheck);
 function autoClockOut(site,dist){
   const o=getOwner(); if(!o||!openIn(o.key))return;
   mode='OUT';
@@ -1316,11 +1334,22 @@ $('addEmpBtn').onclick=()=>{
 function renderRoster(){
   const el=$('rosterList');
   if(roster.length===0){el.innerHTML='<div class="empty">No employees yet.</div>';return;}
-  el.innerHTML=roster.map((r,i)=>`<div class="roster-item">
-    <div class="info"><div class="name">${esc(r.name)}</div>
+  el.innerHTML=roster.map((r,i)=>`<div class="roster-item${r.banned?' banned':''}">
+    <div class="info"><div class="name">${esc(r.name)}${r.banned?' <span class="flag fl-short">BANNED</span>':''}</div>
       <div class="id">${r.card?esc(r.card):'name-only · no card'}</div></div>
+    <button class="btn ghost sm" onclick="toggleBan(${i})">${r.banned?'Unban':'Ban'}</button>
     <button class="btn ghost sm" onclick="editEmp(${i})">Edit</button>
     <button class="btn danger sm" onclick="delEmp(${i})">Remove</button></div>`).join('');
+}
+// admin-only: block / unblock an employee from clocking in
+function toggleBan(i){
+  if(!ensureAdmin())return;
+  const r=roster[i]; if(!r)return;
+  if(!r.banned){ if(!confirm('Ban '+r.name+' from clocking in?\nThey will not be able to clock in until you unban them.')) return; r.banned=true; }
+  else { r.banned=false; }
+  save();fbSaveConfig();
+  renderRoster();renderManualEmployees();renderClock();
+  showStatus('ok', r.banned?('Banned '+r.name):('Unbanned '+r.name), r.banned?'They can no longer clock in.':'They can clock in again.','rosterStatus');
 }
 // admin-only: rename an employee (also corrects the name on their existing records)
 function editEmp(i){
