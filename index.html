@@ -128,6 +128,7 @@
   .emp-head .caret{color:var(--muted);width:12px;flex:0 0 auto;font-size:.8rem}
   .emp-head .egn{font-weight:700;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .emp-head .eg-meta{color:var(--muted);font-size:.78rem;white-space:nowrap;flex:0 0 auto}
+  .emp-head .eg-out{flex:0 0 auto;padding:6px 10px;border-color:var(--out);color:var(--out);background:var(--out-bg)}
   .emp-detail{padding:2px 12px 8px}
   .punch{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--line)}
   .punch .pinfo{flex:1;min-width:0;font-size:.9rem;line-height:1.35}
@@ -1455,6 +1456,21 @@ function toggleGroup(P, id){
   if(el){ el.style.display=oset.has(id)?'':'none';
     const c=el.previousElementSibling&&el.previousElementSibling.querySelector('.caret'); if(c)c.textContent=oset.has(id)?'▾':'▸'; }
 }
+// Foreman/Admin: clock out an employee who forgot to. Defaults to now; the time can be edited.
+function foremanClockOut(id){
+  const ie=openIn(id);
+  if(!ie){ alert('This person is not clocked in.'); renderClock(); if(adminUnlocked)renderLog(); if(foremanUnlocked)renderForeman(); return; }
+  const name=(roster.find(r=>r.key===id)||{}).name || ie.name || id;
+  const v=prompt('Clock OUT '+name+' (forgot to clock out).\n\nClock-out time — leave as-is for now, or edit (YYYY-MM-DDTHH:MM):', toLocalInput(Date.now()));
+  if(v===null) return;
+  const ts=new Date(v).getTime();
+  if(isNaN(ts)){ alert('Invalid date/time.'); return; }
+  if(ts < ie.ts){ alert('Clock-out must be after their clock-in ('+new Date(ie.ts).toLocaleString()+').'); return; }
+  if(recordAt(name, id, 'OUT', ts, true, false, ie.site||'')){
+    renderClock(); if(adminUnlocked)renderLog(); if(foremanUnlocked)renderForeman();
+    alert('Clocked out '+name+'.');
+  }
+}
 // core grouped/filtered renderer, used by both Admin (#logBody) and Foreman (#foremanLog)
 function renderGroupedLog(P, bodyId, countId, readonly){
   const el=$(bodyId); if(!el)return;
@@ -1474,12 +1490,14 @@ function renderGroupedLog(P, bodyId, countId, readonly){
     const open=oset.has(g.id);
     const detail=[...g.items].sort((a,b)=>b.ts-a.ts).map(e=>punchLine(e,readonly)).join('');
     const status=g.inNow?'<span class="badge IN">IN now</span>':'<span class="badge OUT">OUT</span>';
+    const outBtn=g.inNow?`<button class="btn ghost sm eg-out" onclick="event.stopPropagation();foremanClockOut('${g.id}')">Clock out</button>`:'';
     return `<div class="emp-group">
       <div class="emp-head" onclick="toggleGroup('${P}','${g.id}')">
         <span class="caret">${open?'▾':'▸'}</span>
         <div class="egn">${esc(g.name)}</div>
         ${status}
         <span class="eg-meta">${g.items.length} · ${g.hours.toFixed(1)} h</span>
+        ${outBtn}
       </div>
       <div class="emp-detail" id="eg_${P}_${g.id}" style="display:${open?'':'none'}">${detail}</div>
     </div>`;
