@@ -509,7 +509,14 @@ function fbStripUndef(o){var r={};for(var k in o){if(o[k]!==undefined)r[k]=o[k];
 function fbSetRecord(e){ if(!db||!e||!e.uid)return; db.collection('records').doc(e.uid).set(fbStripUndef(e)).catch(function(err){console.warn('save record',err);}); }
 function fbDeleteRecord(uid){ if(!db||!uid)return; db.collection('records').doc(uid).delete().catch(function(err){console.warn('del record',err);}); }
 function fbClearRecords(){ if(!db)return; db.collection('records').get().then(function(s){var b=db.batch();s.forEach(function(d){b.delete(d.ref);});return b.commit();}).catch(function(err){console.warn('clear',err);}); }
-function fbSaveConfig(){ if(!db)return; db.collection('config').doc('shared').set({roster:roster,sites:sites,sitesSeeded:true},{merge:true}).catch(function(err){console.warn('save config',err);}); }
+// SAFETY: never write the shared roster/sites until this device has received the live copy from the
+// server. Otherwise a phone opening with an old cached list could overwrite everyone's data (this happened).
+let configSynced=false;
+function fbSaveConfig(){
+  if(!db)return;
+  if(!configSynced){ console.warn('config write skipped — not synced with server yet (protects shared data)'); return; }
+  db.collection('config').doc('shared').set({roster:roster,sites:sites,sitesSeeded:true},{merge:true}).catch(function(err){console.warn('save config',err);});
+}
 
 function startSync(){
   if(!db)return;
@@ -532,6 +539,7 @@ function startSync(){
       return;
     }
     var d=doc.data();
+    configSynced=true;   // we now hold the live server copy — safe to write from here on
     roster = Array.isArray(d.roster)?d.roster:[];
     sites = normalizeSites(d.sites);
     if(typeof d.sheetUrl==='string'){ sheetUrl=d.sheetUrl; try{localStorage.setItem(LS_SHEET,sheetUrl);}catch(e){} if($('sheetUrlInput'))$('sheetUrlInput').value=sheetUrl; }
@@ -1406,6 +1414,7 @@ function deleteEntry(uid){
 /* ---------- log / stats (grouped + filtered — shared by Admin & Foreman) ---------- */
 const logShowN={flt:20, fflt:20};                 // rows shown before "Load more", per view
 const openGroups={flt:new Set(), fflt:new Set()}; // expanded employee groups, per view
+const autoRanged={flt:false, fflt:false};           // smart "Today → All time" fallback applied once per view
 function hhmm(ts){return new Date(ts).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});}
 function populateLogFilters(P){
   const es=$(P+'Emp'); if(es){const cur=es.value; es.innerHTML='<option value="">All employees</option>'+roster.map(r=>`<option value="${r.key}">${esc(r.name)}</option>`).join(''); es.value=cur;}
@@ -1475,6 +1484,13 @@ function foremanClockOut(id){
 function renderGroupedLog(P, bodyId, countId, readonly){
   const el=$(bodyId); if(!el)return;
   populateLogFilters(P);
+  // Smart default: open on "Today" when there's activity today, otherwise fall back to "All time"
+  // so the list never opens looking empty. Only runs once per view; manual choices are respected.
+  if(!autoRanged[P] && $(P+'Range') && $(P+'Range').value==='today'){
+    const tk=new Date().toDateString();
+    if(!log.some(e=>new Date(e.ts).toDateString()===tk)) $(P+'Range').value='all';
+    autoRanged[P]=true;
+  }
   if($(P+'Range')&&$(P+'Date')) $(P+'Date').style.display=$(P+'Range').value==='date'?'':'none';
   const rows=filteredLog(P);
   const groups={};
@@ -1484,7 +1500,13 @@ function renderGroupedLog(P, bodyId, countId, readonly){
   arr.sort((a,b)=>(b.inNow-a.inNow)||a.name.localeCompare(b.name)); // currently-in first, then A→Z
   if($(countId)) $(countId).textContent = rows.length? (arr.length+' employee'+(arr.length>1?'s':'')+' · '+rows.length+' punch'+(rows.length>1?'es':'')) : '';
   const oset=openGroups[P];
-  if(arr.length===0){ el.innerHTML='<div class="empty">No records for this filter.</div>'; return; }
+  if(arr.length===0){
+    const rv=($(P+'Range')&&$(P+'Range').value)||'today';
+    const hint = rv==='today' ? 'No clock-ins yet today. Choose <b>This week</b> or <b>All time</b> above to see earlier records.'
+               : rv==='week'  ? 'No clock-ins this week. Choose <b>All time</b> above to see earlier records.'
+               : 'No records match these filters.';
+    el.innerHTML='<div class="empty">'+hint+'</div>'; return;
+  }
   const shown=arr.slice(0,logShowN[P]);
   el.innerHTML=shown.map(g=>{
     const open=oset.has(g.id);
